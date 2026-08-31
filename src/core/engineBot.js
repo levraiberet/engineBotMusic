@@ -7,13 +7,12 @@ import { Database } from "./data/Database.js";
 import { loadFiles } from "./utils/loadFiles.js";
 import { registerSlash } from "./handlers/registerSlash.js";
 import { Router } from "./handlers/router.js";
+import { createManager } from "../music/lavalink.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
 export class EngineBot {
-  constructor({ intents = [], partials = [], prefix = "!" } = {}) {
-    // Servers, message content for prefix commands, and voice states so the music side
-    // can see who is in which channel.
+  constructor({ intents = [], partials = [], prefix = config.prefix } = {}) {
     this.client = new Client({
       intents: [
         GatewayIntentBits.Guilds,
@@ -25,17 +24,15 @@ export class EngineBot {
       partials: [Partials.Channel, ...partials],
     });
 
-    // .env carries the token; the prefix and other runtime choices are set here.
     this.config = { ...config, prefix };
 
     this.db = new Database();
     this.router = new Router({ client: this.client, db: this.db, config: this.config });
+
+    this.lavalink = createManager(this.client);
   }
 
-  // ------------------------------------ START ------------------------------------
-
   async start() {
-    // Step 1. Storage first. Settings live in data/database.js; missing file falls back to "auto".
     const settings = await import(
       pathToFileURL(join(here, "..", "..", "data", "database.js")).href
     )
@@ -44,32 +41,25 @@ export class EngineBot {
 
     await this.db.init(settings);
 
-    // Step 2. Load commands/, components/ and events/.
     const [commands, components, events] = await Promise.all([
       loadFiles(join(here, "..", "commands")),
       loadFiles(join(here, "..", "components")),
       loadFiles(join(here, "..", "events")),
     ]);
 
-    // Step 3. Wire everything into the router and turn events on.
     this.router.register(commands.filter((c) => c.name && c.run));
     this.router.registerComponents(components.filter((c) => c.id && c.run));
     this.bindEvents(events.filter((e) => e.name && e.run));
 
     this.client.commands = this.router.commands;
 
-    // Step 4. Push slash commands to Discord
     await registerSlash(commands, this.config);
 
-    // Step 5. Start listening, log in
     this.router.listen();
     this.bindShutdown();
     await this.client.login(this.config.token);
   }
 
-  // ------------------------------------ EVENTS ------------------------------------
-
-  // Each event file exports { name, once, run }; we hook them onto the client here.
   bindEvents(events) {
     for (const event of events) {
       const handler = (...args) =>
@@ -82,11 +72,14 @@ export class EngineBot {
     }
   }
 
-  // ------------------------------------ SHUTDOWN ------------------------------------
-
-  // Close the db first on shutdown, so a pending save gets flushed before we exit.
   bindShutdown() {
     const stop = async () => {
+      await Promise.all(
+        [...this.lavalink.players.values()].map((player) =>
+          player.destroy("The bot is shutting down.").catch(() => {})
+        )
+      );
+
       await this.db.close().catch(() => {});
       this.client.destroy();
       process.exit(0);

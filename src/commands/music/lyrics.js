@@ -2,14 +2,10 @@ import { ApplicationCommandOptionType, MessageFlags } from "discord.js";
 
 import { CommandType, Permission } from "../../core/command.js";
 import { ui, Accent } from "../../core/ui.js";
-import { peekQueue } from "../../music/queue.js";
 import { emoji } from "../../music/emojis.js";
 import { escape } from "../../music/panel.js";
-
-// /lyrics [query] - words for the current track, or for whatever is asked for.
-//
-// Backed by lyrics.ovh, which needs no key. It only knows artist + title, so a YouTube
-// title full of "(Official Video)" has to be cleaned up before it will match anything.
+import { view } from "../../music/track.js";
+import { getPlayer } from "../../music/lavalink.js";
 
 const ENDPOINT = "https://api.lyrics.ovh/v1";
 
@@ -31,26 +27,25 @@ export default {
 
   async run(ctx) {
     const asked = ctx.options?.getString("query") ?? ctx.args?.join(" ");
-    const queue = peekQueue(ctx.guild.id);
+    const player = getPlayer(ctx.guild.id);
+    const playing = player?.queue.current ? view(player.queue.current) : null;
 
-    // No query: take the track on air.
-    const target = asked
-      ? split(asked)
-      : queue?.current
-        ? { artist: clean(queue.current.artist), title: clean(queue.current.title) }
-        : null;
-
-    if (!target) {
+    if (!asked && !playing) {
       return ctx.reply(
-        ui.notice("Nothing is playing - give me an artist and title, like `/lyrics daft punk one more time`."),
+        ui.notice(
+          "Nothing is playing - give me an artist and title, like `/lyrics daft punk one more time`."
+        ),
         { ephemeral: true }
       );
     }
 
-    // A lyrics lookup is a network round trip, past the reply window on a slow day.
     await ctx.defer();
 
-    const words = await fetchLyrics(target.artist, target.title);
+    const target = asked
+      ? split(asked)
+      : { artist: clean(playing.artist), title: clean(playing.title) };
+
+    const words = (!asked && (await fromLavalink(player))) || (await fromOvh(target));
 
     if (!words) {
       return ctx.reply(
@@ -68,9 +63,9 @@ export default {
           ui.text(`### ${emoji("music")} ${escape(target.title)}`),
           target.artist && ui.text(`-# ${emoji("artist")} ${escape(target.artist)}`),
           ui.divider(),
-          ...pages(words).map((page) => ui.text(page)),
+          ...pages(words.text).map((page) => ui.text(page)),
           ui.divider(),
-          ui.text("-# Lyrics from lyrics.ovh")
+          ui.text(`-# Lyrics from ${words.source}`)
         ),
       ],
       flags: MessageFlags.IsComponentsV2,
@@ -78,10 +73,17 @@ export default {
   },
 };
 
-// ------------------------------------ FETCH ------------------------------------
+async function fromLavalink(player) {
+  const found = await player?.getCurrentLyrics().catch(() => null);
+  if (!found) return null;
 
-async function fetchLyrics(artist, title) {
-  // Try artist + title, then the title alone: a YouTube uploader often isn't the artist.
+  const text = found.text || found.lines?.map((line) => line.line).join("\n");
+  if (!text?.trim()) return null;
+
+  return { text: text.trim(), source: found.provider || found.sourceName || "Lavalink" };
+}
+
+async function fromOvh({ artist, title }) {
   const attempts = artist ? [[artist, title], ["", title]] : [["", title]];
 
   for (const [who, what] of attempts) {
@@ -97,18 +99,15 @@ async function fetchLyrics(artist, title) {
       if (!response.ok) continue;
 
       const body = await response.json();
-      const words = (body?.lyrics || "").trim();
-      if (words) return words;
+      const text = (body?.lyrics || "").trim();
+      if (text) return { text, source: "lyrics.ovh" };
     } catch {
-      // Timed out or the service is down; fall through to the next attempt.
+      continue;
     }
   }
   return null;
 }
 
-// ------------------------------------ TEXT ------------------------------------
-
-// "artist - title" splits on the dash; anything else is treated as a title on its own.
 function split(query) {
   const dash = query.split(/\s+-\s+/);
   if (dash.length >= 2) {
@@ -117,27 +116,24 @@ function split(query) {
   return { artist: "", title: query.trim() };
 }
 
-// Strip what video titles carry and lyrics databases don't know about.
 function clean(text) {
   return String(text ?? "")
-    .replace(/\([^)]*\)|\[[^\]]*\]/g, "") // (Official Video), [HD]
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, "")
     .replace(/\b(official|lyrics?|audio|video|hd|4k|mv|m\/v|full|album|version|remaster(ed)?)\b/gi, "")
-    .replace(/\bfeat\.?\b.*$/i, "") // feat. someone
+    .replace(/\bfeat\.?\b.*$/i, "")
     .replace(/[|·]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-// Text components cap at 4000 characters; long lyrics are split across several.
 function pages(words) {
-  const capped = words.slice(0, 11_000); // three components is enough for any song
+  const capped = words.slice(0, 11_000);
   const out = [];
 
   for (const paragraph of capped.split(/\n{2,}/)) {
     const block = paragraph.trim();
     if (!block) continue;
 
-    // Start a new component when this paragraph would overflow the current one.
     if (!out.length || out[out.length - 1].length + block.length + 2 > 3800) {
       out.push(block);
     } else {

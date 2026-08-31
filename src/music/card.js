@@ -1,45 +1,30 @@
 import { createCanvas, loadImage, GlobalFonts } from "@napi-rs/canvas";
 import { AttachmentBuilder } from "discord.js";
 
-// The "now playing" card: one generated image carrying everything about the track.
-//
-// Cover art blurred and darkened as the background, the sharp cover on the left, the title
-// and artist beside it, a progress bar with both timestamps, and a footer strip of state
-// (playing/paused, volume, repeat mode, position in the queue, time left).
-//
-// It's one picture rather than a stack of text components because Discord renders an image
-// at full width, and because a repaint then costs a single attachment swap.
-
-// ------------------------------------ LAYOUT ------------------------------------
-
 const WIDTH = 1000;
 const HEIGHT = 320;
 
 const PAD = 32;
 
-// The cover square on the left.
 const COVER = 224;
 const COVER_X = PAD;
 const COVER_Y = (HEIGHT - COVER) / 2;
 const COVER_RADIUS = 18;
 
-// Everything to the right of the cover shares this left edge.
 const TEXT_X = COVER_X + COVER + 32;
 const TEXT_RIGHT = WIDTH - PAD;
 const TEXT_WIDTH = TEXT_RIGHT - TEXT_X;
 
-// The progress bar, sitting below the text block.
 const BAR_HEIGHT = 10;
 const BAR_Y = 214;
 const BAR_RADIUS = BAR_HEIGHT / 2;
 const KNOB = 9;
 
-// The state strip at the bottom.
 const FOOTER_Y = 262;
 
 const COLOR = {
-  backdrop: "#111214", // shown when there is no cover art to blur
-  track: "rgba(255, 255, 255, 0.22)", // the unplayed part of the bar
+  backdrop: "#111214",
+  track: "rgba(255, 255, 255, 0.22)",
   fillFrom: "#5865f2",
   fillTo: "#c084fc",
   knob: "#ffffff",
@@ -50,12 +35,8 @@ const COLOR = {
   badge: "rgba(255, 255, 255, 0.10)",
 };
 
-// Discord's own UI font when the system has it, else whatever canvas defaults to.
 const FONT = GlobalFonts.has("gg sans") ? "gg sans" : "sans-serif";
 
-// ------------------------------------ TIME ------------------------------------
-
-// 75 -> "1:15", 3675 -> "1:01:15".
 export function formatTime(seconds) {
   const total = Math.max(0, Math.floor(seconds || 0));
   const hours = Math.floor(total / 3600);
@@ -66,7 +47,6 @@ export function formatTime(seconds) {
   return hours ? `${hours}:${pad(minutes)}:${pad(secs)}` : `${minutes}:${pad(secs)}`;
 }
 
-// "24 min", "1 h 05", for the time-left readout where seconds are noise.
 export function formatLong(seconds) {
   const total = Math.max(0, Math.floor(seconds || 0));
   if (total < 60) return `${total} s`;
@@ -78,11 +58,7 @@ export function formatLong(seconds) {
   return `${hours} h ${String(minutes).padStart(2, "0")}`;
 }
 
-// ------------------------------------ COVER CACHE ------------------------------------
-
-// Cover art is fetched once per URL and reused for every repaint of that track: the ticker
-// redraws every 8 seconds, and re-downloading the same JPEG each time would be absurd.
-const covers = new Map(); // url -> decoded image, or null when it couldn't be loaded
+const covers = new Map();
 const COVER_CACHE_MAX = 40;
 
 async function coverImage(url) {
@@ -91,7 +67,6 @@ async function coverImage(url) {
 
   let image = null;
   try {
-    // A slow art host must not hold up the panel; the card just renders without it.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5_000);
 
@@ -102,18 +77,15 @@ async function coverImage(url) {
       image = await loadImage(Buffer.from(await response.arrayBuffer()));
     }
   } catch {
-    image = null; // remembered as a miss, so a dead URL is only tried once
+    image = null;
   }
 
-  // Plain FIFO eviction: the oldest entry goes when the map fills up.
   if (covers.size >= COVER_CACHE_MAX) {
     covers.delete(covers.keys().next().value);
   }
   covers.set(url, image);
   return image;
 }
-
-// ------------------------------------ DRAW HELPERS ------------------------------------
 
 function roundedRect(ctx, x, y, width, height, radius) {
   const r = Math.min(radius, width / 2, height / 2);
@@ -126,7 +98,6 @@ function roundedRect(ctx, x, y, width, height, radius) {
   ctx.closePath();
 }
 
-// Draw an image cropped to fill a box, centred, without distorting it.
 function drawCover(ctx, image, x, y, width, height) {
   const scale = Math.max(width / image.width, height / image.height);
   const drawWidth = image.width * scale;
@@ -141,15 +112,12 @@ function drawCover(ctx, image, x, y, width, height) {
   );
 }
 
-// A music note, centred on (x, y), for the cover placeholder.
 function drawNote(ctx, x, y, color) {
   ctx.fillStyle = color;
 
-  // Stem.
   roundedRect(ctx, x + 4, y - 46, 9, 62, 4);
   ctx.fill();
 
-  // Beam off the top of the stem.
   ctx.beginPath();
   ctx.moveTo(x + 4, y - 46);
   ctx.lineTo(x + 40, y - 36);
@@ -158,13 +126,11 @@ function drawNote(ctx, x, y, color) {
   ctx.closePath();
   ctx.fill();
 
-  // Head.
   ctx.beginPath();
   ctx.ellipse(x - 6, y + 16, 18, 13, -0.25, 0, Math.PI * 2);
   ctx.fill();
 }
 
-// Cut a string to fit a pixel width, ending in an ellipsis when it doesn't.
 function fit(ctx, text, maxWidth) {
   const value = String(text ?? "");
   if (ctx.measureText(value).width <= maxWidth) return value;
@@ -176,10 +142,6 @@ function fit(ctx, text, maxWidth) {
   return `${cut.trim()}...`;
 }
 
-// A rounded pill for the footer strip: a small drawn glyph, then a word.
-//
-// The glyph is drawn rather than typed, because the canvas fonts on a server have no emoji
-// coverage - an emoji in this string renders as an empty box.
 function badge(ctx, x, glyph, text) {
   ctx.font = `600 19px "${FONT}"`;
 
@@ -192,7 +154,6 @@ function badge(ctx, x, glyph, text) {
 
   if (glyph) glyph(ctx, x + 14, FOOTER_Y + 7, COLOR.muted);
 
-  // Re-stated after the glyph, which is free to set whatever it needs to draw itself.
   ctx.font = `600 19px "${FONT}"`;
   ctx.fillStyle = COLOR.muted;
   ctx.textAlign = "left";
@@ -201,10 +162,6 @@ function badge(ctx, x, glyph, text) {
 
   return x + width + 10;
 }
-
-// ------------------------------------ BADGE GLYPHS ------------------------------------
-
-// Each draws itself into a 14x14 box with its top-left at (x, y).
 
 function glyphPlay(ctx, x, y, color) {
   ctx.fillStyle = color;
@@ -263,7 +220,6 @@ function glyphMute(ctx, x, y, color) {
   ctx.stroke();
 }
 
-// The repeat pair of arcs, with a "1" through it for track repeat.
 function glyphLoop(one) {
   return (ctx, x, y, color) => {
     ctx.strokeStyle = color;
@@ -285,8 +241,6 @@ function glyphLoop(one) {
     ctx.closePath();
     ctx.fill();
 
-    // save/restore, not hand-resetting: the badge draws its text right after this and
-    // would otherwise inherit the 10px font set here.
     if (one) {
       ctx.save();
       ctx.fillStyle = color;
@@ -299,7 +253,33 @@ function glyphLoop(one) {
   };
 }
 
-// A clock face, for the time-left badge.
+function glyphDisc(ctx, x, y, color) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6;
+
+  ctx.beginPath();
+  ctx.arc(x + 7, y + 7, 6.4, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x + 7, y + 7, 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function glyphFilter(ctx, x, y, color) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.7;
+
+  for (const [index, height] of [4, 10, 7].entries()) {
+    const bar = x + 1 + index * 5;
+    ctx.beginPath();
+    ctx.moveTo(bar, y + 13);
+    ctx.lineTo(bar, y + 13 - height);
+    ctx.stroke();
+  }
+}
+
 function glyphClock(ctx, x, y, color) {
   ctx.strokeStyle = color;
   ctx.lineWidth = 1.6;
@@ -315,10 +295,6 @@ function glyphClock(ctx, x, y, color) {
   ctx.stroke();
 }
 
-// ------------------------------------ RENDER ------------------------------------
-
-// Draw the card for a track. `state` carries what the queue knows but the track doesn't:
-// elapsed seconds, paused, volume, repeat mode, position, and time left.
 export async function renderCard(track, state = {}) {
   const {
     elapsed = 0,
@@ -328,6 +304,7 @@ export async function renderCard(track, state = {}) {
     position = 0,
     total = 0,
     remaining = 0,
+    filters = [],
   } = state;
 
   const canvas = createCanvas(WIDTH, HEIGHT);
@@ -335,19 +312,15 @@ export async function renderCard(track, state = {}) {
 
   const cover = await coverImage(track.thumbnail);
 
-  // ---- background: the cover art, blurred hard and dimmed so text stays readable ----
-
   ctx.fillStyle = COLOR.backdrop;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
   if (cover) {
     ctx.save();
     ctx.filter = "blur(28px) saturate(150%)";
-    // Overdraw past the edges: a blur samples outside the box and would fade the borders.
     drawCover(ctx, cover, -60, -60, WIDTH + 120, HEIGHT + 120);
     ctx.restore();
 
-    // Darken, heavier on the right where the text sits.
     const shade = ctx.createLinearGradient(0, 0, WIDTH, 0);
     shade.addColorStop(0, "rgba(10, 10, 12, 0.72)");
     shade.addColorStop(1, "rgba(10, 10, 12, 0.88)");
@@ -355,14 +328,12 @@ export async function renderCard(track, state = {}) {
     ctx.fillRect(0, 0, WIDTH, HEIGHT);
   }
 
-  // ---- the sharp cover on the left ----
-
   ctx.save();
   roundedRect(ctx, COVER_X, COVER_Y, COVER, COVER, COVER_RADIUS);
   ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
   ctx.shadowBlur = 24;
   ctx.shadowOffsetY = 6;
-  ctx.fill(); // the shadow needs something painted to fall from
+  ctx.fill();
   ctx.restore();
 
   ctx.save();
@@ -372,19 +343,15 @@ export async function renderCard(track, state = {}) {
   if (cover) {
     drawCover(ctx, cover, COVER_X, COVER_Y, COVER, COVER);
   } else {
-    // No art: a blurple-to-violet square with a note on it, rather than a hole.
     const fallback = ctx.createLinearGradient(COVER_X, COVER_Y, COVER_X + COVER, COVER_Y + COVER);
     fallback.addColorStop(0, COLOR.fillFrom);
     fallback.addColorStop(1, COLOR.fillTo);
     ctx.fillStyle = fallback;
     ctx.fillRect(COVER_X, COVER_Y, COVER, COVER);
 
-    // A drawn note, not a typed one: the canvas font has no glyph for it.
     drawNote(ctx, COVER_X + COVER / 2, COVER_Y + COVER / 2, "rgba(255, 255, 255, 0.9)");
   }
   ctx.restore();
-
-  // ---- the label line, and the queue position on the right ----
 
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
@@ -400,8 +367,6 @@ export async function renderCard(track, state = {}) {
     ctx.textAlign = "left";
   }
 
-  // ---- title and artist ----
-
   ctx.font = `700 38px "${FONT}"`;
   ctx.fillStyle = COLOR.title;
   ctx.fillText(fit(ctx, track.title, TEXT_WIDTH), TEXT_X, 82);
@@ -409,8 +374,6 @@ export async function renderCard(track, state = {}) {
   ctx.font = `500 24px "${FONT}"`;
   ctx.fillStyle = COLOR.artist;
   ctx.fillText(fit(ctx, track.artist, TEXT_WIDTH), TEXT_X, 132);
-
-  // ---- progress bar ----
 
   const live = Boolean(track.isLive);
   const duration = track.duration || 0;
@@ -421,7 +384,6 @@ export async function renderCard(track, state = {}) {
   roundedRect(ctx, TEXT_X, BAR_Y, TEXT_WIDTH, BAR_HEIGHT, BAR_RADIUS);
   ctx.fill();
 
-  // Below one bar-height wide the rounded ends smear into each other.
   if (played > 1) {
     if (live) {
       ctx.fillStyle = COLOR.live;
@@ -435,7 +397,6 @@ export async function renderCard(track, state = {}) {
     ctx.fill();
   }
 
-  // The knob rides the playhead; a live stream has no playhead to point at.
   if (!live) {
     const knobX = Math.max(TEXT_X + KNOB, Math.min(TEXT_X + played, TEXT_X + TEXT_WIDTH - KNOB));
 
@@ -447,8 +408,6 @@ export async function renderCard(track, state = {}) {
     ctx.fill();
     ctx.shadowBlur = 0;
   }
-
-  // ---- timestamps under the bar ----
 
   ctx.font = `600 18px "${FONT}"`;
   ctx.textBaseline = "top";
@@ -463,8 +422,6 @@ export async function renderCard(track, state = {}) {
     ctx.fillText(formatTime(duration), TEXT_RIGHT, BAR_Y + BAR_HEIGHT + 12);
   }
 
-  // ---- the state strip ----
-
   let x = TEXT_X;
   x = badge(ctx, x, paused ? glyphPause : glyphPlay, paused ? "Paused" : "Playing");
   x = badge(ctx, x, volume === 0 ? glyphMute : glyphVolume, `${volume}%`);
@@ -474,24 +431,26 @@ export async function renderCard(track, state = {}) {
   }
 
   if (remaining > 0) {
-    badge(ctx, x, glyphClock, `${formatLong(remaining)} left`);
+    x = badge(ctx, x, glyphClock, `${formatLong(remaining)} left`);
+  }
+
+  if (filters.length) {
+    x = badge(ctx, x, glyphFilter, filters.slice(0, 2).join(", "));
+  }
+
+  if (track.source) {
+    badge(ctx, x, glyphDisc, track.source);
   }
 
   return canvas.toBuffer("image/png");
 }
 
-// Letter-spacing for the small caps label; canvas has no letterSpacing everywhere.
 function spaced(text) {
   return text.split("").join(" ");
 }
 
-// ------------------------------------ ATTACHMENT ------------------------------------
-
-// Discord caches attachments by name, and a repaint reusing a name can show the old image.
-// A counter in the filename keeps every repaint distinct.
 let stamp = 0;
 
-// The card as a discord.js attachment plus the "attachment://" URL for ui.gallery().
 export async function cardAttachment(track, state) {
   const name = `player-${stamp++}.png`;
   const file = new AttachmentBuilder(await renderCard(track, state), { name });
@@ -499,7 +458,6 @@ export async function cardAttachment(track, state) {
   return { file, url: `attachment://${name}` };
 }
 
-// Screen reader text: the card is otherwise just a picture.
 export function cardAlt(track, state = {}) {
   const where = track.isLive
     ? "live"

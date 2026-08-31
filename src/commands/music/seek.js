@@ -2,126 +2,74 @@ import { ApplicationCommandOptionType } from "discord.js";
 
 import { CommandType, Permission } from "../../core/command.js";
 import { ui } from "../../core/ui.js";
-import { guarded, requirePlaying, requireSameChannel } from "../../music/guard.js";
-import { parseDuration } from "../../core/utils/duration.js";
-import { formatTime } from "../../music/card.js";
 import { emoji } from "../../music/emojis.js";
-import { escape } from "../../music/panel.js";
+import { formatTime } from "../../music/card.js";
+import { view } from "../../music/track.js";
+import { guarded, requirePlaying, requireSameChannel } from "../../music/guard.js";
 import { repaint } from "../../music/repaint.js";
-import * as player from "../../music/player.js";
-
-// /seek <position> - move the playhead. Takes "1:30", "90", "1m30s", or "+30" / "-15" to
-// jump relative to where it is now.
 
 export default {
   type: CommandType.Both,
   name: "seek",
-  aliases: ["goto"],
-  description: "Jump to a position in the track, like 1:30 or +30.",
+  aliases: ["jump", "goto"],
+  description: "Move the playhead. Takes 1:30, 90, +30 or -30.",
   permission: Permission.Everyone,
 
   options: [
     {
       name: "position",
-      description: "1:30, 90, 1m30s, or +30 / -15 to move from here.",
+      description: "Where to go: 1:30, 90, +30 or -30.",
       type: ApplicationCommandOptionType.String,
       required: true,
     },
   ],
 
-  run: guarded([requirePlaying, requireSameChannel], async (ctx, queue) => {
-    const raw = (ctx.options?.getString("position") ?? ctx.args?.join("") ?? "").trim();
+  run: guarded([requirePlaying, requireSameChannel], async (ctx, player) => {
+    const asked = ctx.options?.getString("position") ?? ctx.args[0];
+    const track = view(player.queue.current);
 
-    if (!player.canSeek()) {
-      return ctx.reply(
-        ui.notice(
-          "Seeking needs ffmpeg, which isn't installed.",
-          "-# `npm install ffmpeg-static` and restart me, and this starts working."
-        ),
-        { ephemeral: true }
-      );
-    }
-
-    if (queue.current.isLive) {
-      return ctx.reply(ui.notice("This is a live stream - there's nothing to seek through."), {
+    if (track.isLive || !track.isSeekable) {
+      return ctx.reply(ui.notice("This one is a live stream - there's nothing to seek through."), {
         ephemeral: true,
       });
     }
 
-    const target = resolvePosition(raw, queue.elapsed());
+    const target = resolve(asked, Math.floor(player.position / 1000), track.duration);
     if (target === null) {
-      return ctx.reply(
-        ui.notice(`I can't read **${raw}** as a position.`, "-# Try `1:30`, `90`, `1m30s` or `+30`."),
-        { ephemeral: true }
-      );
-    }
-
-    const duration = queue.current.duration || 0;
-    if (duration && target >= duration) {
-      return ctx.reply(
-        ui.notice(
-          `That's past the end - the track is **${formatTime(duration)}** long.`,
-          "-# `/skip` moves on to the next one."
-        ),
-        { ephemeral: true }
-      );
-    }
-
-    // Re-opening the stream at an offset takes a moment.
-    await ctx.defer();
-
-    const ok = await player.seek(ctx.guild.id, target);
-    if (!ok) {
-      return ctx.reply(ui.notice("The seek didn't take. The track may have moved on."), {
+      return ctx.reply(ui.notice(`**${asked}** isn't a position. Try \`1:30\`, \`90\` or \`+30\`.`), {
         ephemeral: true,
       });
     }
 
+    await player.seek(target * 1000);
     repaint(ctx.guild.id);
 
     return ctx.reply(
       ui.notice(
-        `${emoji("play")} Jumped to **${formatTime(target)}**`,
-        `-# ${escape(queue.current.title)} - ${formatTime(target)} / ${formatTime(duration)}`
+        `${emoji("play")} Moved to **${formatTime(target)}** of ${formatTime(track.duration)}.`
       )
     );
   }),
 };
 
-// ------------------------------------ PARSING ------------------------------------
-
-// Turn what someone typed into an absolute position in seconds, or null.
-function resolvePosition(text, now) {
+function resolve(input, current, duration) {
+  const text = String(input ?? "").trim();
   if (!text) return null;
 
-  // "+30" / "-15": relative to where the playhead is.
   const relative = text.match(/^([+-])\s*(.+)$/);
-  if (relative) {
-    const amount = parseSeconds(relative[2]);
-    if (amount === null) return null;
-    return Math.max(0, relative[1] === "+" ? now + amount : now - amount);
-  }
+  const seconds = toSeconds(relative ? relative[2] : text);
+  if (seconds === null) return null;
 
-  const absolute = parseSeconds(text);
-  return absolute === null ? null : Math.max(0, absolute);
+  const target = relative
+    ? current + (relative[1] === "-" ? -seconds : seconds)
+    : seconds;
+
+  return Math.max(0, Math.min(target, Math.max(0, duration - 1)));
 }
 
-// "1:30" -> 90, "1:01:15" -> 3675, "90" -> 90, "1m30s" -> 90.
-function parseSeconds(text) {
-  const value = text.trim();
+function toSeconds(text) {
+  const parts = text.split(":").map((part) => part.trim());
+  if (parts.some((part) => !/^\d+$/.test(part))) return null;
 
-  // Clock form, two or three parts.
-  if (/^\d+(:\d{1,2}){1,2}$/.test(value)) {
-    return value
-      .split(":")
-      .map(Number)
-      .reduce((total, part) => total * 60 + part, 0);
-  }
-
-  // Bare number of seconds.
-  if (/^\d+$/.test(value)) return Number(value);
-
-  // "1m30s" and friends, which the shared parser already understands.
-  const ms = parseDuration(value);
-  return ms === null ? null : Math.floor(ms / 1000);
+  return parts.reduce((total, part) => total * 60 + Number(part), 0);
 }

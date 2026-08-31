@@ -2,8 +2,6 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { Database } from "./data/Database.js";
 
-// Print a store as key<TAB>value lines on stdout, to read drivers whose files aren't text.
-
 const settings = process.argv[2]
   ? { driver: process.argv[2] }
   : await import(pathToFileURL(resolve("./data/database.js")).href)

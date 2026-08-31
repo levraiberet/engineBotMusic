@@ -3,8 +3,6 @@ import { existsSync, writeFileSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import { Driver } from "../Driver.js";
 
-// JSON driver. Whole store in RAM, saved to one readable file on a timer.
-
 const SAVE_DELAY_MS = 200;
 
 export class JsonDriver extends Driver {
@@ -15,11 +13,8 @@ export class JsonDriver extends Driver {
     this.cache = new Map();
     this.timer = null;
 
-    // Saves chain onto this promise: two at once would fight over the same temp file.
     this.saving = null;
   }
-
-  // ------------------------------------ LIFECYCLE ------------------------------------
 
   async init() {
     const folder = dirname(this.path);
@@ -32,14 +27,12 @@ export class JsonDriver extends Driver {
       try {
         this.cache = new Map(Object.entries(raw.trim() ? JSON.parse(raw) : {}));
       } catch {
-        // Corrupt file: keep it aside so nothing is lost, and start fresh.
         const backup = `${this.path}.broken-${Date.now()}`;
         await rename(this.path, backup);
         console.warn(`Could not parse ${this.path}. It was moved to ${backup}; starting empty.`);
       }
     }
 
-    // Flush a pending save if the process dies mid-timer. Removed in close() to avoid a leak.
     this.onExit = () => {
       if (this.timer) this.flushSync();
     };
@@ -55,8 +48,6 @@ export class JsonDriver extends Driver {
     }
   }
 
-  // ------------------------------------ READ ------------------------------------
-
   async get(key, fallback = null) {
     return this.cache.has(key) ? this.cache.get(key) : fallback;
   }
@@ -64,8 +55,6 @@ export class JsonDriver extends Driver {
   async all() {
     return [...this.cache].map(([key, value]) => ({ key, value }));
   }
-
-  // ------------------------------------ WRITE ------------------------------------
 
   async set(key, value) {
     this.cache.set(key, value);
@@ -77,9 +66,6 @@ export class JsonDriver extends Driver {
     this.scheduleSave();
   }
 
-  // ------------------------------------ INTERNAL ------------------------------------
-
-  // Arm the save timer. Many writes in one window still cost one disk save.
   scheduleSave() {
     if (this.timer) return;
     this.timer = setTimeout(() => {
@@ -101,7 +87,6 @@ export class JsonDriver extends Driver {
     return this.saving;
   }
 
-  // Same as flush(), but usable inside the process "exit" event, where async can't finish.
   flushSync() {
     const temp = `${this.path}.tmp`;
     writeFileSync(temp, this.serialize(), "utf8");

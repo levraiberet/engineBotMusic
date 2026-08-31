@@ -1,7 +1,5 @@
 import { Database } from "./data/Database.js";
 
-// Move every entry between any two drivers. The source is only read, never changed.
-
 const [from, to] = process.argv.slice(2);
 
 if (!from || !to) {
@@ -10,8 +8,8 @@ if (!from || !to) {
   process.exit(1);
 }
 
-const source = new Database({ driver: from /* , options: { ... } */ });
-const target = new Database({ driver: to /* , options: { ... } */ });
+const source = new Database({ driver: from });
+const target = new Database({ driver: to });
 
 await source.init();
 await target.init();

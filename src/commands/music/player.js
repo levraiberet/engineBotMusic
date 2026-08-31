@@ -1,36 +1,30 @@
 import { CommandType, Permission } from "../../core/command.js";
 import { ui } from "../../core/ui.js";
-import { getQueue } from "../../music/queue.js";
-import { watch, unwatch, sendPanel } from "../../music/repaint.js";
-
-// /player - bring the panel back, or move it down after the channel has scrolled on.
-// The old panel stops updating, so there is only ever one live panel per server.
+import { getPlayer } from "../../music/lavalink.js";
+import { getState } from "../../music/state.js";
+import { movePanel } from "../../music/repaint.js";
 
 export default {
   type: CommandType.Both,
   name: "player",
-  aliases: ["panel", "controls"],
+  aliases: ["panel", "controls", "np", "nowplaying"],
   description: "Show the player panel here.",
   permission: Permission.Everyone,
 
   async run(ctx) {
-    const queue = getQueue(ctx.guild.id);
+    const player = getPlayer(ctx.guild.id);
 
-    if (!queue.current && !queue.tracks.length) {
+    if (!player?.queue.current && !player?.queue.tracks.length) {
       return ctx.reply(ui.notice("Nothing is playing. Start something with `/play`."), {
         ephemeral: true,
       });
     }
 
-    // The card can outrun the 3s reply window on a cover-art download, so defer first.
     await ctx.defer();
 
-    // Drop the old panel before posting the new one, so repaints follow the new message.
-    unwatch(ctx.guild.id);
-    const message = await sendPanel(queue, (view) => ctx.reply(view));
+    const state = getState(ctx.guild.id);
+    state.channelId = ctx.channel.id;
 
-    queue.messageId = message.id;
-    queue.channelId = message.channelId ?? ctx.channel.id;
-    watch(ctx.guild.id);
+    await movePanel(player, state, (payload) => ctx.reply(payload));
   },
 };

@@ -2,12 +2,9 @@ import { ApplicationCommandOptionType } from "discord.js";
 
 import { CommandType, Permission } from "../../core/command.js";
 import { ui } from "../../core/ui.js";
-import { guarded, requireSameChannel } from "../../music/guard.js";
 import { emoji } from "../../music/emojis.js";
+import { guarded, requireSameChannel } from "../../music/guard.js";
 import { repaint } from "../../music/repaint.js";
-import * as player from "../../music/player.js";
-
-// /volume [level] - read or set the volume, 0 to 200.
 
 export default {
   type: CommandType.Both,
@@ -19,7 +16,7 @@ export default {
   options: [
     {
       name: "level",
-      description: "0 to 200. Leave empty to see the current one.",
+      description: "0 to 200. Leave empty to read the current one.",
       type: ApplicationCommandOptionType.Integer,
       required: false,
       min_value: 0,
@@ -27,31 +24,26 @@ export default {
     },
   ],
 
-  run: guarded([requireSameChannel], async (ctx, queue) => {
-    const raw = ctx.options?.getInteger("level") ?? ctx.args?.[0];
+  run: guarded([requireSameChannel], async (ctx, player) => {
+    if (!player) {
+      return ctx.reply(ui.notice("Nothing is playing right now."), { ephemeral: true });
+    }
 
-    // No argument: just report where it is.
-    if (raw === undefined || raw === null || raw === "") {
+    const asked = ctx.options?.getInteger("level") ?? parseInt(ctx.args[0], 10);
+
+    if (!Number.isFinite(asked)) {
       return ctx.reply(
-        ui.notice(`${emoji(queue.volume === 0 ? "mute" : "volume")} Volume is **${queue.volume}%**`),
+        ui.notice(`${emoji("volume")} The volume is at **${player.volume}%**.`),
         { ephemeral: true }
       );
     }
 
-    const value = parseInt(raw, 10);
-    if (Number.isNaN(value)) {
-      return ctx.reply(ui.notice(`**${raw}** isn't a number. Try 0 to 200.`), { ephemeral: true });
-    }
-
-    const before = queue.volume;
-    player.setVolume(ctx.guild.id, value);
+    const level = Math.max(0, Math.min(200, asked));
+    await player.setVolume(level);
     repaint(ctx.guild.id);
 
     return ctx.reply(
-      ui.notice(
-        `${emoji(queue.volume === 0 ? "mute" : "volume")} Volume **${before}%** to **${queue.volume}%**`,
-        queue.volume > 100 ? "-# Above 100% can distort, depending on the source." : null
-      )
+      ui.notice(`${emoji(level === 0 ? "mute" : "volume")} Volume set to **${level}%**.`)
     );
   }),
 };

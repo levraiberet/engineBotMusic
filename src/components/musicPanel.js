@@ -1,27 +1,20 @@
 import { ui, payload } from "../core/ui.js";
 import { withLock } from "../core/utils/flow.js";
-import { ackUpdate, ackReply, answer } from "../core/utils/respond.js";
-import { getQueue } from "../music/queue.js";
-import { renderPanel, panelWith, drawCard, volumeModal, addModal, escape } from "../music/panel.js";
+import { ackUpdate, answer } from "../core/utils/respond.js";
+import { getPlayer } from "../music/lavalink.js";
+import { getState } from "../music/state.js";
+import { panelWith, drawCard, volumeModal, addModal, escape } from "../music/panel.js";
 import { renderQueuePage } from "../music/queueView.js";
-import { repaint, unwatch, watch, sendPanel } from "../music/repaint.js";
-import { resolveQuery } from "../music/resolve.js";
+import { repaint, unwatch, movePanel } from "../music/repaint.js";
+import { find } from "../music/search.js";
+import { queuedNotice } from "../music/session.js";
+import { FILTERS, applyFilter, activeFilters } from "../music/filters.js";
+import { addFavorite } from "../music/library.js";
+import { view } from "../music/track.js";
+import { requireVote, clearVotes } from "../music/vote.js";
 import { emoji } from "../music/emojis.js";
-import { formatLong } from "../music/card.js";
-import * as player from "../music/player.js";
 
-// Every button on the player panel. Ids live under "mp:".
-//
-// Two rules hold this together:
-//
-// 1. Acknowledge before working. skip and previous resolve a fresh stream URL through
-//    yt-dlp, which routinely takes longer than the 3s Discord gives us to answer a click.
-//    Replying after that work is what produced "Unknown interaction" (10062), so the ack
-//    goes out first and the panel arrives as an edit.
-//
-// 2. Serialise per server with withLock(): two people hitting skip at the same moment
-//    would otherwise both advance the queue and eat a track. The ack happens *outside*
-//    the lock, so a click queued behind a slow one is still acknowledged in time.
+const INSTANT = new Set(["pause", "resume", "shuffle", "loop", "autoplay"]);
 
 export default {
   id: "mp",
@@ -29,126 +22,221 @@ export default {
   async run(interaction, { parts }) {
     const action = parts[1];
 
-    // These answer on their own terms: a private view, a modal, a modal submission.
-    // A modal in particular must never be preceded by a defer - showModal() *is* the reply.
     if (action === "queue") return onQueueView(interaction);
-    if (action === "volume") return openModal(interaction, volumeModal(getQueue(interaction.guild.id).volume));
+    if (action === "favorite") return onFavorite(interaction);
+    if (action === "filter") return onFilterMenu(interaction);
+    if (action === "fx") return onFilterPick(interaction);
+    if (action === "volume") {
+      return openModal(interaction, volumeModal(getPlayer(interaction.guild.id)?.volume ?? 100));
+    }
     if (action === "add") return openModal(interaction, addModal());
     if (action === "m") return onModal(interaction, parts[2]);
 
-    // Everything else is a transport control: ack now, work after.
     if (!(await ackUpdate(interaction))) return;
 
-    // pause, resume, shuffle and loop are pure state changes - no yt-dlp, no voice work.
-    // Running them outside the lock keeps them instant even while a skip is still resolving
-    // a stream behind them, which is what made every button feel as slow as the slowest one.
     if (INSTANT.has(action)) return handle(interaction, action);
-
     return withLock(`music:${interaction.guild.id}`, () => handle(interaction, action));
   },
 };
 
-// Controls that never touch the network, so they never need to wait their turn.
-const INSTANT = new Set(["pause", "shuffle", "loop"]);
-
-// ------------------------------------ CONTROLS ------------------------------------
-
 async function handle(interaction, action) {
   const guildId = interaction.guild.id;
-  const queue = getQueue(guildId);
+  const player = getPlayer(guildId);
 
-  // Changing playback means being in the voice channel it's playing in.
+  if (!player) {
+    return answer(interaction, payload(ui.notice("That session is over."), { ephemeral: true }));
+  }
+
   const listening = interaction.member?.voice?.channelId;
-  if (queue.voiceChannelId && listening !== queue.voiceChannelId) {
+  if (player.voiceChannelId && listening !== player.voiceChannelId) {
     return answer(
       interaction,
-      payload(ui.notice(`Join <#${queue.voiceChannelId}> to use the controls.`), {
+      payload(ui.notice(`Join <#${player.voiceChannelId}> to use the controls.`), {
         ephemeral: true,
       })
     );
   }
 
-  // Audio work is started but not awaited here. Moving the queue along is instant - it's
-  // opening the stream that takes seconds - and the panel only ever draws from the queue.
-  // So the queue is advanced, the panel is drawn from the new state, and the stream catches
-  // up on its own. Waiting for it first is what made a skip take five seconds to show.
-  let audio = null;
+  if (action === "skip" || action === "stop") {
+    const pending = requireVote(
+      { guild: interaction.guild, user: interaction.user, member: interaction.member },
+      interaction.client,
+      player,
+      action
+    );
+
+    if (pending) {
+      return answer(
+        interaction,
+        payload(ui.notice(`${emoji(action)} ${pending}`), { ephemeral: true })
+      );
+    }
+  }
 
   switch (action) {
     case "pause":
-      player.pause(guildId);
+      if (!player.paused) await player.pause();
       break;
 
     case "resume":
-      // Resuming with nothing on the deck means starting the queue from the top.
-      if (!queue.current && queue.tracks.length) {
-        queue.next();
-        audio = player.play(guildId);
-      } else {
-        player.resume(guildId);
-      }
+      if (player.paused) await player.resume();
+      else if (!player.playing && player.queue.tracks.length) await player.play();
       break;
 
     case "skip":
-      audio = player.skip(guildId);
+      if (player.queue.tracks.length) await player.skip();
+      else await player.stopPlaying(true, false);
+      clearVotes(guildId);
       break;
 
-    case "previous":
-      audio = player.previous(guildId);
+    case "previous": {
+      const earlier = player.queue.previous[0];
+      if (player.position > 5_000 || !earlier) {
+        await player.seek(0);
+      } else {
+        await player.queue.add(earlier, 0);
+        await player.skip();
+      }
       break;
+    }
 
     case "shuffle":
-      queue.shuffle();
+      await player.queue.shuffle();
       break;
 
     case "loop":
-      queue.cycleLoop();
+      await player.setRepeatMode(nextMode(player.repeatMode));
       break;
 
+    case "autoplay": {
+      const state = getState(guildId);
+      state.autoplay = !state.autoplay;
+      break;
+    }
+
     case "stop":
-      player.stop(guildId);
+      await player.destroy("The session was stopped from the panel.");
       unwatch(guildId);
+      clearVotes(guildId);
       break;
 
     default:
-      return; // already acknowledged, nothing to change
+      return;
   }
 
-  // A failure here has already changed the queue, so the panel above is still right about
-  // what's on the deck; the error goes to the log and the next tick repaints either way.
-  if (audio) {
-    audio
-      .then(() => repaint(guildId))
-      .catch((error) => console.error(`"${action}" failed:`, error.message));
-  }
+  const after = getPlayer(guildId);
+  await answer(interaction, { ...panelWith(after, null), attachments: [] });
 
-  // The click came from the panel message itself, so editing the reply repaints it. The
-  // text and the buttons go first - they're built in well under a millisecond - and the
-  // card follows as a second edit, so the press registers without waiting on the image.
-  await answer(interaction, { ...panelWith(queue, null), attachments: [] });
+  if (!after?.queue.current) return;
 
-  if (!queue.current) return;
-
-  // Off the critical path: canvas work is synchronous, so awaiting it here would hold the
-  // handler open for the whole render even though the panel is already on screen.
   setImmediate(() => {
-    drawCard(queue)
-      .then((card) => answer(interaction, { ...panelWith(queue, card), attachments: [] }))
+    drawCard(after)
+      .then((card) => answer(interaction, { ...panelWith(after, card), attachments: [] }))
       .catch((error) => console.error("Attaching the card failed:", error.message));
   });
 }
 
-// ------------------------------------ QUEUE VIEW ------------------------------------
-
-async function onQueueView(interaction) {
-  const queue = getQueue(interaction.guild.id);
-  return answer(interaction, payload(renderQueuePage(queue, 0), { ephemeral: true }));
+function nextMode(mode) {
+  const modes = ["off", "track", "queue"];
+  return modes[(modes.indexOf(mode) + 1) % modes.length];
 }
 
-// ------------------------------------ MODALS ------------------------------------
+async function onQueueView(interaction) {
+  if (!(await ackUpdate(interaction))) return;
+  return answer(
+    interaction,
+    payload(renderQueuePage(getPlayer(interaction.guild.id), 0), { ephemeral: true })
+  );
+}
 
-// showModal() is itself the acknowledgement, so it has to be the first thing sent. It also
-// has the same 3s budget, which is why nothing slow may run before it.
+async function onFavorite(interaction) {
+  const player = getPlayer(interaction.guild.id);
+  if (!player?.queue.current) {
+    return answer(
+      interaction,
+      payload(ui.notice("Nothing is playing right now."), { ephemeral: true })
+    );
+  }
+
+  const { track, count, error } = await addFavorite(interaction.user.id, player.queue.current);
+
+  return answer(
+    interaction,
+    payload(
+      error
+        ? ui.notice(error)
+        : ui.notice(
+            `${emoji("heart")} Saved **${escape(track.title)}** to your favorites.`,
+            `-# ${count} in total. Play them with \`/favorite play\`.`
+          ),
+      { ephemeral: true }
+    )
+  );
+}
+
+async function onFilterMenu(interaction) {
+  const player = getPlayer(interaction.guild.id);
+  if (!player?.queue.current) {
+    return answer(
+      interaction,
+      payload(ui.notice("Nothing is playing right now."), { ephemeral: true })
+    );
+  }
+
+  const active = activeFilters(player);
+
+  return answer(
+    interaction,
+    payload(
+      ui.container(
+        ui.text(`### ${emoji("filter")} Filters`),
+        ui.text(active.length ? `-# Running: **${active.join(", ")}**` : "-# Nothing on right now."),
+        ui.divider(),
+        ui.row(
+          ui.select(
+            "mp:fx",
+            "Pick a filter...",
+            Object.entries(FILTERS).map(([value, filter]) => ({
+              label: filter.label,
+              value,
+              description: filter.description.slice(0, 100),
+            }))
+          )
+        )
+      ),
+      { ephemeral: true }
+    )
+  );
+}
+
+async function onFilterPick(interaction) {
+  if (!(await ackUpdate(interaction))) return;
+
+  const player = getPlayer(interaction.guild.id);
+  if (!player) {
+    return answer(interaction, payload(ui.notice("That session is over."), { ephemeral: true }));
+  }
+
+  const picked = interaction.values?.[0];
+  const applied = await applyFilter(player, picked).catch(() => null);
+
+  repaint(interaction.guild.id);
+
+  return answer(interaction, {
+    ...payload(
+      ui.notice(
+        applied
+          ? picked === "clear"
+            ? `${emoji("filter")} Filters cleared.`
+            : `${emoji("filter")} **${applied.label}** - ${applied.description}`
+          : "That filter didn't take. Try another one.",
+        "-# It takes a second or two to settle in."
+      )
+    ),
+    components: undefined,
+  });
+}
+
 async function openModal(interaction, modal) {
   try {
     await interaction.showModal(modal);
@@ -170,169 +258,99 @@ async function onVolumeSubmit(interaction) {
   if (Number.isNaN(value)) {
     return answer(
       interaction,
-      payload(ui.notice(`**${typed}** isn't a number. Try something between 0 and 200.`), {
+      payload(ui.notice(`**${escape(typed)}** isn't a number. Try something between 0 and 200.`), {
         ephemeral: true,
       })
     );
   }
 
-  // The modal was opened from the panel, so acknowledging it repaints that same message.
   if (!(await ackUpdate(interaction))) return;
 
-  player.setVolume(interaction.guild.id, value);
-  repaint(interaction.guild.id);
+  const player = getPlayer(interaction.guild.id);
+  if (!player) return;
+
+  await player.setVolume(Math.max(0, Math.min(200, value)));
+  return answer(interaction, { ...panelWith(player, null), attachments: [] });
 }
 
-// ------------------------------------ ADD ------------------------------------
-
-// The Add button's modal, submitted. This is the panel's version of /play: it resolves the
-// query, queues it, starts playback if nothing was on the deck, and announces what landed
-// in the channel so the room sees every addition go by - the panel itself only ever shows
-// the first few waiting tracks.
-//
-// The announcement is a normal channel message rather than a reply, so it survives the
-// panel being repainted and reads as a running log of what people added.
 async function onAddSubmit(interaction) {
   const query = interaction.fields.getTextInputValue("query").trim();
+  if (!query) return ackUpdate(interaction);
 
-  // Resolving runs yt-dlp, far past the 3s window, so the thinking state goes out first.
-  // Ephemeral: the public word about it is the channel announcement below.
-  if (!(await ackReply(interaction, { ephemeral: true }))) return;
-
-  const voiceChannel = interaction.member?.voice?.channel;
-  if (!voiceChannel) {
-    return answer(interaction, payload(ui.notice("Join a voice channel first, then add something.")));
-  }
+  if (!(await ackUpdate(interaction))) return;
 
   const guildId = interaction.guild.id;
-  const queue = getQueue(guildId);
+  const player = getPlayer(guildId);
 
-  // Someone in another channel adding to a running queue would be queueing into a room
-  // they can't hear. Checked before the button is greyed out, so a refusal leaves the panel
-  // exactly as it was.
-  if (queue.voiceChannelId && voiceChannel.id !== queue.voiceChannelId) {
+  if (!player) {
     return answer(
       interaction,
-      payload(ui.notice(`I'm playing in <#${queue.voiceChannelId}> - join that one to add tracks.`))
+      payload(ui.notice("That session is over. Start a new one with `/play`."), {
+        ephemeral: true,
+      })
     );
   }
 
-  // Grey the button out for the length of the lookup, and put it back whatever happens -
-  // an early return on a failed search would otherwise leave a dead button on the panel.
-  await setBusy(interaction.client, queue, true);
-  try {
-    await addTracks(interaction, { query, guildId, queue, voiceChannel });
-  } finally {
-    await setBusy(interaction.client, queue, false);
-  }
-}
+  await answer(interaction, { ...panelWith(player, null, { busy: true }), attachments: [] });
 
-async function addTracks(interaction, { query, guildId, queue, voiceChannel }) {
-  let tracks;
+  let result;
   try {
-    tracks = await resolveQuery(query, interaction.user.id);
+    result = await find(player, query, interaction.user);
   } catch (error) {
-    console.error("Resolving from the panel failed:", error.message);
-    return answer(interaction, payload(ui.notice(`I couldn't find anything for **${escape(query)}**.`)));
+    console.error("Adding from the panel failed:", error.message);
+    result = { tracks: [] };
   }
 
-  if (!tracks.length) {
-    return answer(interaction, payload(ui.notice(`Nothing came back for **${escape(query)}**.`)));
+  if (!result.tracks.length) {
+    await answer(interaction, { ...panelWith(player, null), attachments: [] });
+    return interaction
+      .followUp(payload(ui.notice(`Nothing came back for **${escape(query)}**.`), { ephemeral: true }))
+      .catch(() => {});
   }
 
-  // Queueing and starting are serialised with every other playback change, so two people
-  // adding at the same moment can't both decide the queue was idle.
-  await withLock(`music:${guildId}`, async () => {
-    const wasIdle = !queue.current;
-    queue.add(tracks);
+  const tracks = result.playlist ? result.tracks : [result.tracks[0]];
+  const wasIdle = !player.queue.current;
 
-    try {
-      if (!player.isConnected(guildId)) await player.connect(voiceChannel);
-      if (wasIdle) {
-        queue.next();
-        await player.play(guildId);
-      }
-    } catch (error) {
-      console.error("Starting a panel-added track failed:", error.message);
+  await player.queue.add(tracks);
+  if (wasIdle) await player.play();
 
-      // Nothing started, so the tracks that were just added would sit in the queue as
-      // silence nobody asked for. Take them back out and leave the queue as we found it.
-      for (const track of tracks) {
-        const at = queue.tracks.indexOf(track);
-        if (at !== -1) queue.tracks.splice(at, 1);
-      }
-      if (wasIdle && tracks.includes(queue.current)) queue.current = null;
+  await answer(interaction, { ...panelWith(player, null), attachments: [] });
 
-      return answer(interaction, payload(ui.notice("I couldn't start that one. Try another link.")));
-    }
+  if (wasIdle) {
+    setImmediate(() => {
+      drawCard(player)
+        .then((card) => answer(interaction, { ...panelWith(player, card), attachments: [] }))
+        .catch(() => {});
+    });
+    return;
+  }
 
-    // announce() reposts the panel, which is a full render already - so no repaint() here.
-    await announce(interaction, queue, tracks);
-    await answer(interaction, payload(ui.notice(`${emoji("queue")} Added to the queue.`)));
-  });
-}
+  const added = view(tracks[0]);
+  const channel = interaction.channel;
 
-// ------------------------------------ BUSY STATE ------------------------------------
+  await channel
+    ?.send(
+      payload(
+        result.playlist
+          ? queuedNotice(tracks, result.playlist, player)
+          : ui.notice(
+              `${emoji("queue")} <@${interaction.user.id}> queued **${escape(added.title)}** - *${escape(added.artist)}*`
+            )
+      )
+    )
+    .catch(() => {});
 
-// Grey the Add button out, or put it back. Only the components are edited: the card is left
-// alone, so this costs one small API call rather than a re-render and a re-upload of the
-// image. That matters because it runs twice around every add.
-//
-// It is deliberately quiet about failures - it's feedback on a button, and the panel gets
-// redrawn properly at the end of the add either way.
-async function setBusy(client, queue, busy) {
-  if (!queue.messageId || !queue.channelId) return;
+  const state = getState(guildId);
+  const previous = interaction.message?.id ?? state.messageId;
 
-  const view = await renderPanel(queue, { busy });
+  const moved = channel
+    ? await movePanel(player, state, (view) => channel.send(view)).catch(() => null)
+    : null;
 
-  const channel = await client.channels.fetch(queue.channelId).catch(() => null);
-  const message = await channel?.messages.fetch(queue.messageId).catch(() => null);
-
-  await message?.edit({ components: view.components }).catch(() => {});
-}
-
-// Post what was just added into the channel the panel lives in, then make sure the panel is
-// still the last thing in it: a panel buried above the announcements is a panel nobody can
-// press, so it gets reposted below.
-async function announce(interaction, queue, added) {
-  const channelId = queue.channelId ?? interaction.channelId;
-  const channel = await interaction.client.channels.fetch(channelId).catch(() => null);
-  if (!channel) return;
-
-  const first = added[0];
-  const waiting = queue.tracks.length;
-
-  const notice =
-    added.length === 1
-      ? ui.notice(
-          `${emoji("queue")} <@${interaction.user.id}> added **${escape(first.title)}** - *${escape(first.artist)}*`,
-          waiting
-            ? `-# Position ${waiting} - starts in about ${formatLong(queue.totalRemaining() - (first.duration || 0))}`
-            : `-# Playing now.`
-        )
-      : ui.notice(
-          `${emoji("queue")} <@${interaction.user.id}> added **${added.length} tracks**`,
-          `-# ${waiting} waiting - ${formatLong(queue.totalRemaining())} of music`
-        );
-
-  await channel.send(payload(notice)).catch(() => {});
-
-  await movePanel(channel, queue, interaction.guild.id);
-}
-
-// Repost the panel at the bottom of the channel and retire the old one. Only the newest
-// panel is watched, so the repaint ticker follows the message people can actually see.
-async function movePanel(channel, queue, guildId) {
-  const previousId = queue.messageId;
-
-  const message = await sendPanel(queue, (view) => channel.send(view)).catch(() => null);
-  if (!message) return;
-
-  queue.messageId = message.id;
-  queue.channelId = message.channelId;
-  watch(guildId);
-
-  if (previousId && previousId !== message.id) {
-    await channel.messages.delete(previousId).catch(() => {});
+  if (moved && previous && previous !== moved.id) {
+    await channel.messages
+      .fetch(previous)
+      .then((old) => old.delete())
+      .catch(() => {});
   }
 }

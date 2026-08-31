@@ -3,8 +3,6 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { Driver } from "../Driver.js";
 
-// One key<TAB>value line per entry. The smallest driver, meant to be copied for your own.
-
 const SAVE_DELAY_MS = 200;
 
 export class TextDriver extends Driver {
@@ -15,11 +13,8 @@ export class TextDriver extends Driver {
     this.cache = new Map();
     this.timer = null;
 
-    // Saves chain onto this promise: two at once would fight over the same temp file.
     this.saving = null;
   }
-
-  // ------------------------------------ LIFECYCLE ------------------------------------
 
   async init() {
     const folder = dirname(this.path);
@@ -40,8 +35,6 @@ export class TextDriver extends Driver {
     }
   }
 
-  // ------------------------------------ READ ------------------------------------
-
   async get(key, fallback = null) {
     return this.cache.has(key) ? this.cache.get(key) : fallback;
   }
@@ -49,8 +42,6 @@ export class TextDriver extends Driver {
   async all() {
     return [...this.cache].map(([key, value]) => ({ key, value }));
   }
-
-  // ------------------------------------ WRITE ------------------------------------
 
   async set(key, value) {
     this.cache.set(key, value);
@@ -62,9 +53,6 @@ export class TextDriver extends Driver {
     this.scheduleSave();
   }
 
-  // ------------------------------------ INTERNAL ------------------------------------
-
-  // Parse the file into the cache, skipping blank lines.
   async load() {
     const raw = await readFile(this.path, "utf8");
     this.cache.clear();
@@ -84,7 +72,6 @@ export class TextDriver extends Driver {
     }, SAVE_DELAY_MS);
   }
 
-  // Rewrite every entry through a temp file, so a crash mid-write can't corrupt the store.
   flush() {
     this.saving = (this.saving || Promise.resolve()).then(async () => {
       const lines = [...this.cache]

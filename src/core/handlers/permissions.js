@@ -1,7 +1,6 @@
 import { PermissionFlagsBits } from "discord.js";
 import { Permission } from "../command.js";
 
-// Can this member run the command? Everyone passes; DMs refuse anything stricter.
 export function isAllowed(command, member) {
   const needed = command.permission || Permission.Everyone;
 

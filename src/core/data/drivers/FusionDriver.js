@@ -3,20 +3,16 @@ import { existsSync, appendFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Driver } from "../Driver.js";
 
-// The speed-first driver (.fusion): all in RAM, append-only log, folded on disk. RAM-hungry.
-
 const SAVE_DELAY_MS = 200;
 const US = "\x1F";
 const HEADER = "#fusion1\n";
 
-// A loaded-but-unparsed value, so the cache can tell raw text from a stored string.
 class RawCell {
   constructor(raw) {
     this.raw = raw;
   }
 }
 
-// Keys are JSON-encoded, but a plain one unwraps with a slice, skipping JSON.parse.
 function parseKey(encoded) {
   return encoded.indexOf("\\") === -1 ? encoded.slice(1, -1) : JSON.parse(encoded);
 }
@@ -28,21 +24,16 @@ export class FusionDriver extends Driver {
     this.path = options.path || "./data/store.fusion";
     this.cache = new Map();
 
-    // Pending lines, line count, and a dirty flag so close() only folds when we wrote.
     this.pending = [];
     this.logLines = 0;
     this.timer = null;
     this.dirty = false;
 
-    // Lazy load: nothing read until first access. ready flips once, then reads go sync.
     this.loading = null;
     this.ready = false;
 
-    // Flushes chain here so appends never reorder (order is the data).
     this.saving = null;
   }
-
-  // ------------------------------------ LIFECYCLE ------------------------------------
 
   async init() {
     const folder = dirname(this.path);
@@ -50,7 +41,6 @@ export class FusionDriver extends Driver {
       await mkdir(folder, { recursive: true });
     }
 
-    // Kick off loading without waiting: init returns fast, the file lands before it's needed.
     this.ensureLoaded().catch((error) => console.error(`Failed to load ${this.path}:`, error));
 
     this.onExit = () => {
@@ -68,16 +58,12 @@ export class FusionDriver extends Driver {
     await this.ensureLoaded();
     await this.flush();
 
-    // If we wrote, fold on the way out so the next boot reads the smallest file.
     if (this.dirty) {
       await this.compact();
       this.dirty = false;
     }
   }
 
-  // ------------------------------------ READ ------------------------------------
-
-  // Returns the value, not a promise, once loaded (ensureLoaded swaps this for loadedGet).
   get(key, fallback = null) {
     if (this.ready) return this.loadedGet(key, fallback);
     return this.ensureLoaded().then(() => this.loadedGet(key, fallback));
@@ -85,7 +71,7 @@ export class FusionDriver extends Driver {
 
   loadedGet(key, fallback = null) {
     const value = this.cache.get(key);
-    if (value === undefined) return fallback; // JSON-safe values are never undefined
+    if (value === undefined) return fallback;
     if (value instanceof RawCell) return this.materialize(key, value, fallback);
     return value;
   }
@@ -112,8 +98,6 @@ export class FusionDriver extends Driver {
     return this.ensureLoaded().then(() => this.find(prefix));
   }
 
-  // ------------------------------------ WRITE ------------------------------------
-
   async set(key, value) {
     if (!this.ready) await this.ensureLoaded();
     this.cache.set(key, value);
@@ -128,20 +112,17 @@ export class FusionDriver extends Driver {
     this.record(`D${US}${JSON.stringify(key)}\n`);
   }
 
-  // ------------------------------------ INTERNAL: LOADING ------------------------------------
-
   ensureLoaded() {
     if (!this.loading) {
       this.loading = this.loadNow().then(() => {
         this.ready = true;
-        this.get = this.loadedGet; // skip the readiness branch from now on
+        this.get = this.loadedGet;
 
       });
     }
     return this.loading;
   }
 
-  // Replay into raw cells, not parsed objects, so boot only splits lines. Bad lines skipped.
   async loadNow() {
     if (!existsSync(this.path)) {
       await writeFile(this.path, HEADER, "utf8");
@@ -159,13 +140,12 @@ export class FusionDriver extends Driver {
         const [op, a, b] = line.split(US);
         if (op === "S") this.cache.set(parseKey(a), new RawCell(b));
         else if (op === "D") this.cache.delete(parseKey(a));
-        else if (op === "V") dict.set(a, b); // id -> raw json
+        else if (op === "V") dict.set(a, b);
         else if (op === "K") this.cache.set(parseKey(a), new RawCell(dict.get(b)));
       } catch {}
     }
   }
 
-  // First read of a key: parse its text into the real object. A corrupt value is dropped.
   materialize(key, cell, fallback) {
     try {
       const value = JSON.parse(cell.raw);
@@ -177,9 +157,6 @@ export class FusionDriver extends Driver {
     }
   }
 
-  // ------------------------------------ INTERNAL: WRITING ------------------------------------
-
-  // Queue one log line and arm the timer. Many writes in one window become one append.
   record(line) {
     this.pending.push(line);
 
@@ -202,7 +179,6 @@ export class FusionDriver extends Driver {
     this.pending = [];
     this.logLines += lines.length;
 
-    // Too much dead history: fold instead of appending.
     if (this.logLines > this.cache.size * 2 + 100) {
       return this.compact();
     }
@@ -210,14 +186,12 @@ export class FusionDriver extends Driver {
     await appendFile(this.path, lines.join(""), "utf8");
   }
 
-  // Fold: each distinct value once as a V line, keys as pointers. Via temp file, crash-safe.
   async compact() {
     const parts = [HEADER];
-    const seen = new Map(); // value text -> dictionary id
+    const seen = new Map();
     let nextId = 0;
 
     for (const [key, value] of this.cache) {
-      // Unread cells still hold their exact bytes, so reuse them without re-serializing.
       const raw = value instanceof RawCell ? value.raw : JSON.stringify(value);
       let id = seen.get(raw);
 

@@ -1,17 +1,12 @@
 import { ui, payload } from "../core/ui.js";
 import { ackUpdate, answer } from "../core/utils/respond.js";
 import { withLock } from "../core/utils/flow.js";
-import { peekQueue } from "../music/queue.js";
+import { getPlayer } from "../music/lavalink.js";
 import { renderQueuePage } from "../music/queueView.js";
 import { escape } from "../music/panel.js";
+import { view } from "../music/track.js";
 import { emoji } from "../music/emojis.js";
 import { repaint } from "../music/repaint.js";
-import * as player from "../music/player.js";
-
-// The paged queue view's buttons and jump menu. Ids live under "q:".
-//
-// Paging only redraws a message, so it acknowledges by updating in place. Jumping starts
-// audio, which is slow, so it acks first and answers after - same rule as the panel.
 
 export default {
   id: "q",
@@ -27,20 +22,13 @@ export default {
   },
 };
 
-// ------------------------------------ PAGING ------------------------------------
-
 async function onPage(interaction, page) {
-  const queue = peekQueue(interaction.guild.id);
-
-  // Redrawing is fast enough to answer with update() directly.
   try {
-    await interaction.update(payload(renderQueuePage(queue, page)));
+    await interaction.update(payload(renderQueuePage(getPlayer(interaction.guild.id), page)));
   } catch (error) {
     console.error("Paging the queue failed:", error.message);
   }
 }
-
-// ------------------------------------ JUMP ------------------------------------
 
 async function onJump(interaction, page) {
   if (!(await ackUpdate(interaction))) return;
@@ -49,37 +37,34 @@ async function onJump(interaction, page) {
   const index = parseInt(interaction.values?.[0], 10);
 
   await withLock(`music:${guildId}`, async () => {
-    const queue = peekQueue(guildId);
-    if (!queue || Number.isNaN(index)) return;
+    const player = getPlayer(guildId);
+    if (!player || Number.isNaN(index)) return;
 
-    // Jumping is a playback change, so the same voice-channel rule as the panel applies.
     const listening = interaction.member?.voice?.channelId;
-    if (queue.voiceChannelId && listening !== queue.voiceChannelId) {
+    if (player.voiceChannelId && listening !== player.voiceChannelId) {
       return answer(
         interaction,
-        payload(ui.notice(`Join <#${queue.voiceChannelId}> to use the controls.`), {
+        payload(ui.notice(`Join <#${player.voiceChannelId}> to use the controls.`), {
           ephemeral: true,
         })
       );
     }
 
-    const target = queue.tracks[index];
+    const target = player.queue.tracks[index];
     if (!target) {
-      // The queue moved under the click; just show where it is now.
-      return answer(interaction, payload(renderQueuePage(queue, page)));
+      return answer(interaction, payload(renderQueuePage(player, page)));
     }
 
-    await player.jump(guildId, index);
+    const picked = view(target);
+    await player.skip(index + 1);
     repaint(guildId);
 
-    // One answer only: after a deferUpdate, editReply replaces the message, so a second
-    // call here would overwrite the first rather than add to it.
     await answer(
       interaction,
       payload([
-        renderQueuePage(peekQueue(guildId), 0),
+        renderQueuePage(getPlayer(guildId), 0),
         ui.text(
-          `-# ${emoji("play")} Jumped to **${escape(target.title)}** - *${escape(target.artist)}*`
+          `-# ${emoji("play")} Jumped to **${escape(picked.title)}** - *${escape(picked.artist)}*`
         ),
       ])
     );

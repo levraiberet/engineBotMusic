@@ -1,7 +1,5 @@
 import { Driver } from "../Driver.js";
 
-// Storage that forgets everything on stop, for tests. The simplest driver: just a Map.
-
 export class MemoryDriver extends Driver {
   constructor(options = {}) {
     super(options);

@@ -6,9 +6,6 @@ import { CommandType } from "../command.js";
 
 const CACHE_PATH = "./data/.slash-cache";
 
-// ------------------------------------ APP ID ------------------------------------
-
-// A bot token starts with its own application id (base64)
 function applicationIdFromToken(token) {
   const id = Buffer.from(token.split(".")[0], "base64").toString("utf8");
   if (!/^\d{15,25}$/.test(id)) {
@@ -17,10 +14,7 @@ function applicationIdFromToken(token) {
   return id;
 }
 
-// ------------------------------------ SYNC ------------------------------------
-
 export async function registerSlash(commands, config) {
-  // Prefix-only commands stay local; only slash-capable ones go to Discord.
   const slash = commands.filter(
     (command) => command.type === CommandType.Slash || command.type === CommandType.Both
   );
@@ -44,6 +38,5 @@ export async function registerSlash(commands, config) {
   console.log(`Registered ${body.length} slash command(s).`);
 
   await writeFile(CACHE_PATH, hash, "utf8").catch(() => {
-    // Not being able to cache only means the next boot syncs again. Not worth crashing.
   });
 }

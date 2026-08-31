@@ -3,26 +3,19 @@ import { Context } from "../context.js";
 import { isAllowed } from "./permissions.js";
 import { ui, send } from "../ui.js";
 
-// everything triggerable
-
 export class Router {
   constructor({ client, db, config }) {
     this.client = client;
     this.db = db;
     this.config = config;
 
-    // name -> command, plus alias -> command so "!p" can reach "play" at full speed.
     this.commands = new Map();
     this.aliases = new Map();
 
-    // customId prefix -> component handler (buttons, selects, modals).
     this.components = new Map();
 
-    // command name -> (user id -> timestamp when they may run it again).
     this.cooldowns = new Map();
   }
-
-  // ------------------------------------ REGISTER ------------------------------------
 
   register(commands) {
     for (const command of commands) {
@@ -33,26 +26,21 @@ export class Router {
     }
   }
 
-  // A handler is { id, run }; its id matches by prefix, so "mp" catches "mp:skip".
   registerComponents(handlers) {
     for (const handler of handlers) {
       this.components.set(handler.id, handler);
     }
   }
 
-  // Start listening. Called once after everything is registered.
   listen() {
     this.client.on("interactionCreate", (interaction) => this.onInteraction(interaction));
     this.client.on("messageCreate", (message) => this.onMessage(message));
   }
 
-  // ------------------------------------ INTERACTIONS ------------------------------------
-
   async onInteraction(interaction) {
     if (interaction.isChatInputCommand()) return this.onSlash(interaction);
     if (interaction.isAutocomplete()) return this.onAutocomplete(interaction);
 
-    // Buttons, selects and submitted modals all route through the component table.
     if (interaction.isMessageComponent() || interaction.isModalSubmit()) {
       return this.onComponent(interaction);
     }
@@ -82,7 +70,6 @@ export class Router {
     }
   }
 
-  // Find a custom id's handler, trimming one ":" segment at a time until one matches.
   async onComponent(interaction) {
     let key = interaction.customId;
 
@@ -104,26 +91,21 @@ export class Router {
       }
 
       const cut = key.lastIndexOf(":");
-      if (cut === -1) return; // nobody claimed it; some other library's component
+      if (cut === -1) return;
       key = key.slice(0, cut);
     }
   }
 
-  // ------------------------------------ PREFIX ------------------------------------
-
   async onMessage(message) {
-    // Ignore other bots and anything that does not start with our prefix.
     if (message.author.bot) return;
     if (!message.content.startsWith(this.config.prefix)) return;
 
-    // Split "!give start 10m" into name "give" and args ["start", "10m"].
     const withoutPrefix = message.content.slice(this.config.prefix.length).trim();
     const [name, ...args] = withoutPrefix.split(/\s+/);
 
     const command = this.commands.get(name) || this.aliases.get(name);
     if (!command) return;
 
-    // Slash-only commands do not answer to the prefix.
     if (command.type === CommandType.Slash) return;
 
     if (!isAllowed(command, message.member)) return this.refuse(message);
@@ -135,9 +117,6 @@ export class Router {
     await this.run(command, ctx, message);
   }
 
-  // ------------------------------------ COOLDOWNS ------------------------------------
-
-  // 0 if the user can run now, else the seconds left. Expired entries are dropped on the way.
   onCooldown(command, userId) {
     if (!command.cooldown) return 0;
 
@@ -156,9 +135,6 @@ export class Router {
     return 0;
   }
 
-  // ------------------------------------ SHARED ------------------------------------
-
-  // Run a command and turn any thrown error into a friendly reply instead of a crash.
   async run(command, ctx, source) {
     try {
       await command.run(ctx);
@@ -180,7 +156,6 @@ export class Router {
     return this.notice(source, "Oops, that broke", "Something went wrong on my end. I've logged it.");
   }
 
-  // Small ephemeral reply. If even this fails, there's nothing more to do, so swallow it.
   notice(source, title, body) {
     return Promise.resolve(
       send(source, ui.notice(`# ${title}`, `> ${body}`), { ephemeral: true })

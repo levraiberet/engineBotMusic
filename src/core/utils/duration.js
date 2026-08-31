@@ -1,4 +1,3 @@
-// Parse a duration like "10m", "2h", "1d30m" (s/m/h/d/w) into ms. Null on garbage input.
 
 const UNITS = {
   s: 1000,
@@ -11,7 +10,6 @@ const UNITS = {
 export function parseDuration(text) {
   if (!text) return null;
 
-  // Find every number+unit pair, for example "1d" then "30m" in "1d30m".
   const matches = text.toLowerCase().matchAll(/(\d+)([smhdw])/g);
 
   let total = 0;

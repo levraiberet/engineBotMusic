@@ -1,7 +1,5 @@
 import { Driver } from "../Driver.js";
 
-// A real MySQL driver. Needs "npm install mysql2"; options go straight to mysql2.
-
 export class MySqlDriver extends Driver {
   constructor(options = {}) {
     super(options);
@@ -9,8 +7,6 @@ export class MySqlDriver extends Driver {
     this.pool = null;
     this.cache = new Map();
   }
-
-  // ------------------------------------ LIFECYCLE ------------------------------------
 
   async init() {
     let mysql;
@@ -34,8 +30,6 @@ export class MySqlDriver extends Driver {
     await this.pool.end();
   }
 
-  // ------------------------------------ READ ------------------------------------
-
   async get(key, fallback = null) {
     if (this.cache.has(key)) return this.cache.get(key);
 
@@ -52,14 +46,11 @@ export class MySqlDriver extends Driver {
     return rows.map((row) => ({ key: row.k, value: JSON.parse(row.v) }));
   }
 
-  // Prefix filter in SQL, not over the wire. Escape LIKE's % and _ out of the prefix first.
   async find(prefix) {
     const safe = prefix.replace(/([%_\\])/g, "\\$1");
     const [rows] = await this.pool.query("SELECT k, v FROM store WHERE k LIKE ?", [`${safe}%`]);
     return rows.map((row) => ({ key: row.k, value: JSON.parse(row.v) }));
   }
-
-  // ------------------------------------ WRITE ------------------------------------
 
   async set(key, value) {
     this.cache.set(key, value);

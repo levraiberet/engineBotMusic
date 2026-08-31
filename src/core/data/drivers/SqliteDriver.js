@@ -3,8 +3,6 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Driver } from "../Driver.js";
 
-// SQLite via node:sqlite (22.5+), no npm deps. What "auto" picks first. Batched writes.
-
 const SAVE_DELAY_MS = 200;
 
 export class SqliteDriver extends Driver {
@@ -15,12 +13,9 @@ export class SqliteDriver extends Driver {
     this.db = null;
     this.cache = new Map();
 
-    // Writes waiting for the timer: key -> value, or null for a delete. Wins over the table.
     this.pending = new Map();
     this.timer = null;
   }
-
-  // ------------------------------------ LIFECYCLE ------------------------------------
 
   async init() {
     let sqlite;
@@ -38,7 +33,6 @@ export class SqliteDriver extends Driver {
     }
 
     this.db = new sqlite.DatabaseSync(this.path);
-    // WAL + synchronous NORMAL: SQLite's recommended pairing, crash-safe with fewer syncs.
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA synchronous = NORMAL");
     this.db.exec("CREATE TABLE IF NOT EXISTS store (k TEXT PRIMARY KEY, v TEXT)");
@@ -51,7 +45,6 @@ export class SqliteDriver extends Driver {
       find: this.db.prepare("SELECT k, v FROM store WHERE k LIKE ? ESCAPE '\\'"),
     };
 
-    // Sync calls, so we can even flush inside "exit". Removed in close() to avoid a leak.
     this.onExit = () => this.flushNow();
     process.once("exit", this.onExit);
   }
@@ -66,10 +59,7 @@ export class SqliteDriver extends Driver {
     this.db.close();
   }
 
-  // ------------------------------------ READ ------------------------------------
-
   async get(key, fallback = null) {
-    // Pending first: it knows about deletes the table has not seen yet.
     if (this.pending.has(key)) {
       const value = this.pending.get(key);
       return value === null ? fallback : value;
@@ -89,14 +79,11 @@ export class SqliteDriver extends Driver {
     return this.stmts.all.all().map((row) => ({ key: row.k, value: JSON.parse(row.v) }));
   }
 
-  // Prefix filter in SQL. Escape LIKE's % and _ wildcards out of the prefix first.
   async find(prefix) {
     this.flushNow();
     const safe = prefix.replace(/([%_\\])/g, "\\$1");
     return this.stmts.find.all(`${safe}%`).map((row) => ({ key: row.k, value: JSON.parse(row.v) }));
   }
-
-  // ------------------------------------ WRITE ------------------------------------
 
   async set(key, value) {
     this.cache.set(key, value);
@@ -110,8 +97,6 @@ export class SqliteDriver extends Driver {
     this.scheduleSave();
   }
 
-  // ------------------------------------ INTERNAL ------------------------------------
-
   scheduleSave() {
     if (this.timer) return;
     this.timer = setTimeout(() => {
@@ -124,7 +109,6 @@ export class SqliteDriver extends Driver {
     }, SAVE_DELAY_MS);
   }
 
-  // Everything queued lands in one transaction: one disk sync for the whole batch.
   flushNow() {
     if (this.pending.size === 0) return;
 

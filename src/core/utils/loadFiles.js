@@ -2,7 +2,6 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Import every .js file in a folder. Only default exports count, so helpers can sit alongside.
 export async function loadFiles(folder) {
   const modules = [];
 
