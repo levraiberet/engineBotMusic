@@ -1,0 +1,27 @@
+{
+  "name": "enginebot-music",
+  "version": "1.0.0",
+  "description": "Music bot on the EngineBot engine, by levraiberet.",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "migrate": "node src/core/migrate.js",
+    "dump": "node src/core/dump.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@beret.27/discord-app-emojis": "^1.4.0",
+    "@discordjs/opus": "^0.10.0",
+    "@discordjs/voice": "^0.19.2",
+    "@napi-rs/canvas": "^1.0.3",
+    "@snazzah/davey": "^0.1.12",
+    "discord.js": "^14.27.0",
+    "dotenv": "^16.6.1",
+    "sodium-native": "^5.1.0",
+    "youtube-dl-exec": "^3.1.10"
+  },
+  "license": "MIT"
+}
